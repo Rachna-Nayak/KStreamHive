@@ -1,9 +1,11 @@
 # admin_api.py
 from flask import Flask, request, jsonify
+from flask_cors import CORS
 import mysql.connector
 from mysql.connector import Error
 
 app = Flask(__name__)
+CORS(app)  # Enable CORS for all routes
 
 # ---------------- MySQL Config ----------------
 DB_CONFIG = {
@@ -113,6 +115,35 @@ def check_status():
             return jsonify(result), 200
         else:
             return jsonify({"topic_name": topic_name, "status": "not_found"}), 404
+    except Error as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/admin/subscriptions', methods=['GET'])
+def get_subscriptions():
+    """
+    Get all user subscriptions with topic details.
+    Returns subscription data joined with topic information.
+    """
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor(dictionary=True)
+        query = """
+            SELECT 
+                us.subscription_id,
+                us.user_id,
+                us.topic_id,
+                us.subscribed_at,
+                t.topic_name
+            FROM user_subscriptions us
+            JOIN topics t ON us.topic_id = t.topic_id
+            ORDER BY us.subscribed_at DESC
+        """
+        cur.execute(query)
+        subscriptions = cur.fetchall()
+        cur.close()
+        conn.close()
+        return jsonify(subscriptions), 200
     except Error as e:
         return jsonify({"error": str(e)}), 500
 
