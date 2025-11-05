@@ -14,7 +14,6 @@ import pandas as pd
 # =====================================================================
 # CONFIGURATION
 # =====================================================================
-
 DB_CONFIG = {
     'host': '10.241.40.102',
     'user': 'root',
@@ -24,18 +23,21 @@ DB_CONFIG = {
 }
 
 KAFKA_BROKER = '10.241.33.170:9092'
+TOPIC_FILE = 'topics.txt'   # file to watch for new topics
 
 
 class MultiThreadedProducer:
     def __init__(self):
         self.kafka_producer = None
         self.admin_client = None
-
         self.message_queue = queue.Queue(maxsize=1000)
         self.running = True
-
+        self.processed_topics = set()
         self._initialize_connections()
 
+    # -----------------------------------------------------------------
+    # INITIAL CONNECTIONS
+    # -----------------------------------------------------------------
     def _initialize_connections(self):
         try:
             self.kafka_producer = KafkaProducer(
@@ -51,57 +53,61 @@ class MultiThreadedProducer:
                 client_id='producer-admin'
             )
             print("Connected to Kafka Admin API")
-
         except Exception as e:
             print(f"Kafka/DB connection error: {e}")
             sys.exit(1)
 
-    # =====================================================================
-    # THREAD 1: CLI INPUT LISTENER
-    # =====================================================================
-    def csv_input_listener_thread(self):
-        print("\nCSV INPUT LISTENER STARTED")
-        print("Enter CSV input using: <csv_file_path> <topic_name>")
-        print("Example: ./archive/Amazon.csv amazon-stock")
-        print("Type 'exit' to stop.\n")
+    # -----------------------------------------------------------------
+    # THREAD 1: WATCH TOPICS.TXT FOR NEW INPUTS
+    # -----------------------------------------------------------------
+    def file_watcher_thread(self):
+        print("File watcher thread started, monitoring:", TOPIC_FILE)
+        if not os.path.exists(TOPIC_FILE):
+            open(TOPIC_FILE, "w").close()
 
         while self.running:
-            user_input = input(">> ").strip()
-
-            if user_input.lower() == "exit":
-                print("Stopping CSV input listener.")
-                self.running = False
-                break
-
             try:
-                csv_path, topic = user_input.split()
-            except ValueError:
-                print("Invalid input. Use: <csv_path> <topic>")
-                continue
+                with open(TOPIC_FILE, "r") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        try:
+                            csv_path, topic = line.split()
+                        except ValueError:
+                            continue
 
-            if not os.path.isfile(csv_path):
-                print(f"File not found: {csv_path}")
-                continue
+                        # if not yet processed, start streaming
+                        if topic not in self.processed_topics:
+                            if not os.path.isfile(csv_path):
+                                print(f"File not found: {csv_path}")
+                                continue
 
-            threading.Thread(
-                target=self.start_csv_stream,
-                args=(csv_path, topic),
-                daemon=True
-            ).start()
+                            print(f"New entry detected: {csv_path} -> {topic}")
+                            self.processed_topics.add(topic)
+                            threading.Thread(
+                                target=self.start_csv_stream,
+                                args=(csv_path, topic),
+                                daemon=True
+                            ).start()
+                time.sleep(5)
+            except Exception as e:
+                print(f"File watcher error: {e}")
+                time.sleep(5)
 
-    # =====================================================================
+    # -----------------------------------------------------------------
     # STREAM CSV DATA INTO QUEUE
-    # =====================================================================
+    # -----------------------------------------------------------------
     def start_csv_stream(self, file_path, topic):
-        print(f"Streaming started for CSV: {file_path} -> Topic: {topic}")
+        print(f"Streaming started for {file_path} -> {topic}")
 
         df = pd.read_csv(file_path)
         status = self._request_topic_in_db_if_absent(topic)
 
         if status == "approved":
-            print(f"Topic '{topic}' already approved. Will begin streaming immediately.")
+            print(f"Topic '{topic}' already approved. Streaming immediately.")
         elif status == "active":
-            print(f"Topic '{topic}' is already active. Streaming continues.")
+            print(f"Topic '{topic}' is already active. Continuing stream.")
         else:
             print(f"Topic '{topic}' waiting on admin approval...")
 
@@ -128,46 +134,43 @@ class MultiThreadedProducer:
                     print(f"Enqueued -> topic={topic}, date={row['Date']}")
                     break
                 except queue.Full:
-                    print("Queue full... waiting")
                     time.sleep(1)
 
             time.sleep(1)
 
         print(f"Completed streaming for topic: {topic}")
 
-    # =====================================================================
-    # DB: INSERT ONLY IF TOPIC DOES NOT ALREADY EXIST
-    # =====================================================================
+    # -----------------------------------------------------------------
+    # DB: CREATE TOPIC ENTRY IF ABSENT
+    # -----------------------------------------------------------------
     def _request_topic_in_db_if_absent(self, topic):
         try:
             db_conn = mysql.connector.connect(**DB_CONFIG)
             cursor = db_conn.cursor()
 
-            cursor.execute("SELECT status FROM topics WHERE topic_name = %s", (topic,))
+            cursor.execute("SELECT status FROM topics WHERE topic_name=%s", (topic,))
             result = cursor.fetchone()
 
             if result:
-                status = result[0]
-                print(f"Topic '{topic}' already in DB with status '{status}'")
-                return status
+                return result[0]
 
             cursor.execute(
                 "INSERT INTO topics (topic_name, status, description) VALUES (%s, 'pending', %s)",
                 (topic, f"Requested by producer")
             )
             db_conn.commit()
-            print(f"Inserted topic '{topic}' into DB with status 'pending'")
+            print(f"Inserted new topic '{topic}' with status 'pending'")
             return "pending"
 
         except Exception as e:
-            print(f"DB insert error: {e}")
+            print(f"DB error: {e}")
         finally:
             cursor.close()
             db_conn.close()
 
-    # =====================================================================
-    # THREAD 2: PUBLISHER THREAD  (NOW CREATES KAFKA TOPICS)
-    # =====================================================================
+    # -----------------------------------------------------------------
+    # THREAD 2: PUBLISHER
+    # -----------------------------------------------------------------
     def publisher_thread(self):
         print("Publisher thread started")
 
@@ -183,55 +186,47 @@ class MultiThreadedProducer:
                     try:
                         future = self.kafka_producer.send(topic, value=message_data)
                         metadata = future.get(timeout=10)
-                        print(f"Published -> {metadata.topic} [partition={metadata.partition}, offset={metadata.offset}]")
+                        print(f"Published -> {metadata.topic} [offset={metadata.offset}]")
                     except Exception as e:
                         print(f"Publish failed: {e}")
 
                     if self.message_queue.empty():
                         self._set_topic_status(topic, "approved")
-
                 else:
-                    time.sleep(0.25)
-
+                    time.sleep(0.2)
             except Exception as e:
                 print(f"Publisher error: {e}")
 
-    # =====================================================================
-    # KAFKA TOPIC CREATION NOW HAPPENS HERE
-    # =====================================================================
+    # -----------------------------------------------------------------
+    # ENSURE KAFKA TOPIC EXISTS
+    # -----------------------------------------------------------------
     def _ensure_kafka_topic(self, topic):
         try:
-            existing_topics = self.admin_client.list_topics()
-
-            if topic not in existing_topics:
+            existing = self.admin_client.list_topics()
+            if topic not in existing:
                 print(f"Kafka topic '{topic}' missing, creating...")
-                try:
-                    self.admin_client.create_topics(
-                        new_topics=[NewTopic(name=topic, num_partitions=1, replication_factor=1)]
-                    )
-                    print(f"Kafka topic created: {topic}")
-                except TopicAlreadyExistsError:
-                    print(f"Kafka topic already exists: {topic}")
-
+                self.admin_client.create_topics(
+                    new_topics=[NewTopic(name=topic, num_partitions=1, replication_factor=1)]
+                )
+                print(f"Kafka topic created: {topic}")
+        except TopicAlreadyExistsError:
+            pass
         except Exception as e:
-            print(f"Error checking/creating topic: {e}")
+            print(f"Error ensuring Kafka topic: {e}")
 
-    # =====================================================================
-    # DB STATE TRANSITIONS (NO DELETE)
-    # =====================================================================
+    # -----------------------------------------------------------------
+    # DB STATUS HELPERS
+    # -----------------------------------------------------------------
     def _activate_topic_if_approved(self, topic):
         try:
             db_conn = mysql.connector.connect(**DB_CONFIG)
             cursor = db_conn.cursor()
-
             cursor.execute("SELECT status FROM topics WHERE topic_name=%s", (topic,))
             result = cursor.fetchone()
 
             if result and result[0] == "approved":
                 cursor.execute("UPDATE topics SET status='active' WHERE topic_name=%s", (topic,))
                 db_conn.commit()
-                print(f"Topic '{topic}' changed to ACTIVE")
-
         except Exception as e:
             print(f"DB update error: {e}")
         finally:
@@ -244,59 +239,55 @@ class MultiThreadedProducer:
             cursor = db_conn.cursor()
             cursor.execute("UPDATE topics SET status=%s WHERE topic_name=%s", (status, topic))
             db_conn.commit()
-            print(f"Topic '{topic}' changed to {status.upper()}")
         except Exception as e:
-            print(f"DB update error: {e}")
+            print(f"DB status error: {e}")
         finally:
             cursor.close()
             db_conn.close()
 
-    # =====================================================================
-    # THREAD 3: TOPIC WATCHER (NO LONGER CREATES KAFKA TOPICS)
-    # =====================================================================
+    # -----------------------------------------------------------------
+    # THREAD 3: TOPIC WATCHER (optional placeholder)
+    # -----------------------------------------------------------------
     def topic_watcher_thread(self):
-        print("Topic watcher thread started")
+        print("Topic watcher thread started (no Kafka creation here)")
         while self.running:
-            time.sleep(5)  # now used only in case future logic needs DB polling
+            time.sleep(5)
 
-    # =====================================================================
-    # START THREADS
-    # =====================================================================
+    # -----------------------------------------------------------------
+    # START
+    # -----------------------------------------------------------------
     def start(self):
         print("\n============================================================")
         print("MULTI-THREADED PRODUCER STARTING")
         print("Kafka Broker:", KAFKA_BROKER)
         print("Database:", f"{DB_CONFIG['host']}:{DB_CONFIG['port']}")
+        print("Watching topic file:", TOPIC_FILE)
         print("============================================================\n")
 
-        threads = [
-            threading.Thread(target=self.csv_input_listener_thread, daemon=False),
-            threading.Thread(target=self.publisher_thread, daemon=True),
-            threading.Thread(target=self.topic_watcher_thread, daemon=True)
-        ]
+        threading.Thread(target=self.file_watcher_thread, daemon=True).start()
+        threading.Thread(target=self.publisher_thread, daemon=True).start()
+        threading.Thread(target=self.topic_watcher_thread, daemon=True).start()
 
-        for t in threads:
-            t.start()
-            time.sleep(0.3)
-
-        threads[0].join()
-        self.running = False
+        try:
+            while self.running:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            self.running = False
 
     def close(self):
         print("Shutting down producer...")
         self.running = False
-
         if self.kafka_producer:
             self.kafka_producer.close()
-
         print("Producer stopped")
 
 
+# -----------------------------------------------------------------
+# MAIN
+# -----------------------------------------------------------------
 if __name__ == "__main__":
     producer = MultiThreadedProducer()
     try:
         producer.start()
-    except KeyboardInterrupt:
-        print("Interrupted by user")
     finally:
         producer.close()
