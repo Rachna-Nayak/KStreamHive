@@ -5,13 +5,13 @@ import mysql.connector
 from mysql.connector import Error
 
 app = Flask(__name__)
-CORS(app)  # Enable CORS for all routes
+CORS(app)
 
-# ---------------- MySQL Config ----------------
+
 DB_CONFIG = {
-    'host': '10.241.40.102',  # same as used in producer.py
+    'host': '10.241.40.102', 
     'user': 'root',
-    'password': '6649a3so4',  # your DB password
+    'password': '6649a3so4',  
     'database': 'bigdata',
     'port': 3306
 }
@@ -20,11 +20,7 @@ def get_db_connection():
     """Create and return a new database connection."""
     return mysql.connector.connect(**DB_CONFIG)
 
-
-# =====================================================
-# =============== ADMIN ROUTES ========================
-# =====================================================
-
+# admin routes
 @app.route('/admin/pending', methods=['GET'])
 def get_pending_topics():
     """
@@ -88,10 +84,6 @@ def get_all_topics():
         return jsonify({"error": str(e)}), 500
 
 
-# =====================================================
-# =============== PRODUCER INTERACTION ================
-# =====================================================
-
 @app.route('/admin/check_status', methods=['GET'])
 def check_status():
     """
@@ -148,8 +140,5 @@ def get_subscriptions():
         return jsonify({"error": str(e)}), 500
 
 
-# =====================================================
-# =============== MAIN ================================
-# =====================================================
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5001, debug=True)
