@@ -238,12 +238,12 @@ class MultiThreadedProducer:
 
     # What runs on starting the program:
     def start(self):
-        print("\n============================================================")
-        print("MULTI-THREADED PRODUCER STARTING")
+        print("\n")
+        print("PRODUCER STARTING")
         print("Kafka Broker:", KAFKA_BROKER)
         print("Database:", f"{DB_CONFIG['host']}:{DB_CONFIG['port']}")
         print("Watching topic file:", TOPIC_FILE)
-        print("============================================================\n")
+        print("n")
 
         threading.Thread(target=self.file_watcher_thread, daemon=True).start()
         threading.Thread(target=self.publisher_thread, daemon=True).start()
