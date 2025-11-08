@@ -84,31 +84,31 @@ def get_all_topics():
         return jsonify({"error": str(e)}), 500
 
 
-@app.route('/admin/check_status', methods=['GET'])
-def check_status():
-    """
-    Endpoint called by the producer to check topic approval status.
-    Query param: ?topic_name=<name>
-    Returns: { "topic_name": "amazon-stock", "status": "approved" }
-    """
-    topic_name = request.args.get('topic_name')
-    if not topic_name:
-        return jsonify({"error": "Missing topic_name"}), 400
+# @app.route('/admin/check_status', methods=['GET'])
+# def check_status():
+#     """
+#     Endpoint called by the producer to check topic approval status.
+#     Query param: ?topic_name=<name>
+#     Returns: { "topic_name": "amazon-stock", "status": "approved" }
+#     """
+#     topic_name = request.args.get('topic_name')
+#     if not topic_name:
+#         return jsonify({"error": "Missing topic_name"}), 400
 
-    try:
-        conn = get_db_connection()
-        cur = conn.cursor(dictionary=True)
-        cur.execute("SELECT topic_name, status FROM topics WHERE topic_name=%s", (topic_name,))
-        result = cur.fetchone()
-        cur.close()
-        conn.close()
+#     try:
+#         conn = get_db_connection()
+#         cur = conn.cursor(dictionary=True)
+#         cur.execute("SELECT topic_name, status FROM topics WHERE topic_name=%s", (topic_name,))
+#         result = cur.fetchone()
+#         cur.close()
+#         conn.close()
 
-        if result:
-            return jsonify(result), 200
-        else:
-            return jsonify({"topic_name": topic_name, "status": "not_found"}), 404
-    except Error as e:
-        return jsonify({"error": str(e)}), 500
+#         if result:
+#             return jsonify(result), 200
+#         else:
+#             return jsonify({"topic_name": topic_name, "status": "not_found"}), 404
+#     except Error as e:
+#         return jsonify({"error": str(e)}), 500
 
 
 @app.route('/admin/subscriptions', methods=['GET'])
