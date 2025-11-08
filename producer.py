@@ -11,9 +11,7 @@ import mysql.connector
 import os
 import pandas as pd
 
-# =====================================================================
-# CONFIGURATION
-# =====================================================================
+# CONFIGURATION DETAILS
 DB_CONFIG = {
     'host': '10.241.40.102',
     'user': 'root',
@@ -23,7 +21,7 @@ DB_CONFIG = {
 }
 
 KAFKA_BROKER = '10.241.33.170:9092'
-TOPIC_FILE = 'topics.txt'   # file to watch for new topics
+TOPIC_FILE = 'topics.txt'   #this is the file where new topics will be added
 
 
 class MultiThreadedProducer:
@@ -35,9 +33,7 @@ class MultiThreadedProducer:
         self.processed_topics = set()
         self._initialize_connections()
 
-    # -----------------------------------------------------------------
-    # INITIAL CONNECTIONS
-    # -----------------------------------------------------------------
+    # initial connection
     def _initialize_connections(self):
         try:
             self.kafka_producer = KafkaProducer(
@@ -57,9 +53,8 @@ class MultiThreadedProducer:
             print(f"Kafka/DB connection error: {e}")
             sys.exit(1)
 
-    # -----------------------------------------------------------------
-    # THREAD 1: WATCH TOPICS.TXT FOR NEW INPUTS
-    # -----------------------------------------------------------------
+    # THREAD 1: Watches topics.txt for new inputs
+
     def file_watcher_thread(self):
         print("File watcher thread started, monitoring:", TOPIC_FILE)
         if not os.path.exists(TOPIC_FILE):
@@ -95,9 +90,8 @@ class MultiThreadedProducer:
                 print(f"File watcher error: {e}")
                 time.sleep(5)
 
-    # -----------------------------------------------------------------
-    # STREAM CSV DATA INTO QUEUE
-    # -----------------------------------------------------------------
+    # streams the csv data into the message queue
+    
     def start_csv_stream(self, file_path, topic):
         print(f"Streaming started for {file_path} -> {topic}")
 
@@ -117,7 +111,6 @@ class MultiThreadedProducer:
 
             message = {
                 'topic': topic,
-                'Date': str(row['Date']),
                 'Open': float(row['Open']),
                 'High': float(row['High']),
                 'Low': float(row['Low']),
@@ -140,9 +133,7 @@ class MultiThreadedProducer:
 
         print(f"Completed streaming for topic: {topic}")
 
-    # -----------------------------------------------------------------
-    # DB: CREATE TOPIC ENTRY IF ABSENT
-    # -----------------------------------------------------------------
+    # if it is a new topic that doesn't exist in the database, then create it
     def _request_topic_in_db_if_absent(self, topic):
         try:
             db_conn = mysql.connector.connect(**DB_CONFIG)
@@ -168,9 +159,7 @@ class MultiThreadedProducer:
             cursor.close()
             db_conn.close()
 
-    # -----------------------------------------------------------------
-    # THREAD 2: PUBLISHER
-    # -----------------------------------------------------------------
+    # thread 2: Publisher
     def publisher_thread(self):
         print("Publisher thread started")
 
@@ -197,9 +186,7 @@ class MultiThreadedProducer:
             except Exception as e:
                 print(f"Publisher error: {e}")
 
-    # -----------------------------------------------------------------
-    # ENSURE KAFKA TOPIC EXISTS
-    # -----------------------------------------------------------------
+    # ensure the topic exists
     def _ensure_kafka_topic(self, topic):
         try:
             existing = self.admin_client.list_topics()
@@ -214,9 +201,7 @@ class MultiThreadedProducer:
         except Exception as e:
             print(f"Error ensuring Kafka topic: {e}")
 
-    # -----------------------------------------------------------------
-    # DB STATUS HELPERS
-    # -----------------------------------------------------------------
+    # updating database status
     def _activate_topic_if_approved(self, topic):
         try:
             db_conn = mysql.connector.connect(**DB_CONFIG)
@@ -245,17 +230,13 @@ class MultiThreadedProducer:
             cursor.close()
             db_conn.close()
 
-    # -----------------------------------------------------------------
-    # THREAD 3: TOPIC WATCHER (optional placeholder)
-    # -----------------------------------------------------------------
+    # Topic Watcher:
     def topic_watcher_thread(self):
         print("Topic watcher thread started (no Kafka creation here)")
         while self.running:
             time.sleep(5)
 
-    # -----------------------------------------------------------------
-    # START
-    # -----------------------------------------------------------------
+    # What runs on starting the program:
     def start(self):
         print("\n============================================================")
         print("MULTI-THREADED PRODUCER STARTING")
@@ -282,9 +263,7 @@ class MultiThreadedProducer:
         print("Producer stopped")
 
 
-# -----------------------------------------------------------------
-# MAIN
-# -----------------------------------------------------------------
+# main
 if __name__ == "__main__":
     producer = MultiThreadedProducer()
     try:
