@@ -22,16 +22,16 @@ import mysql.connector
 from kafka import KafkaConsumer
 
 # ============== CONFIGURATION ==============
-USER_ID = "1"                           # User ID whose subscriptions to consume
-BOOTSTRAP_SERVERS = "10.241.33.170:9092"        # Kafka bootstrap servers
-DB_HOST = "10.241.40.102"                       # Database host
-DB_USER = "root"                            # Database user
-DB_PASSWORD = ""                            # Database password
-DB_NAME = "bigdata"              # Database name
-DB_PORT = 3306                              # Database port
-POLL_INTERVAL = 2                           # Seconds between Kafka polls in background
-GROUP_ID = None                             # Kafka consumer group id (None = user-<user-id>)
-OUTPUT_DIR = "."                            # Directory for output files
+USER_ID = "1"                          
+BOOTSTRAP_SERVERS = "10.241.159.246:9092"    
+DB_HOST = "10.241.159.246"                
+DB_USER = "admin"                     
+DB_PASSWORD = "dbpwd"                  
+DB_NAME = "bigdata"            
+DB_PORT = 3306                             
+POLL_INTERVAL = 2                           
+GROUP_ID = None                            
+OUTPUT_DIR = "."                           
 # ============================================
 
 
@@ -111,6 +111,16 @@ def fetch_subscribed_topic_names(conn, user_id: str) -> List[str]:
     rows = cur.fetchall()
     cur.close()
     return [r[0] for r in rows]
+
+
+def get_topic_status(conn, topic_name: str) -> str:
+    """Get the current status of a topic."""
+    query = "SELECT status FROM topics WHERE topic_name = %s"
+    cur = conn.cursor()
+    cur.execute(query, (topic_name,))
+    row = cur.fetchone()
+    cur.close()
+    return row[0] if row else None
 
 
 def write_message_to_file(topic_name: str, message: dict):
@@ -204,6 +214,12 @@ class BackgroundConsumer:
                     if self.current_topics:
                         records = self.consumer.poll(timeout_ms=1000)
                         for tp, messages in records.items():
+                            # Check if topic is still active before processing messages
+                            topic_status = get_topic_status(db_conn, tp.topic)
+                            if topic_status != "active":
+                                print(f"Topic '{tp.topic}' is no longer active (status: {topic_status}). Skipping messages.")
+                                continue
+                            
                             for msg in messages:
                                 message_data = {
                                     'offset': msg.offset,
@@ -230,21 +246,28 @@ class BackgroundConsumer:
 
 def display_topics_and_subscriptions(db_conn, user_id: str):
     """Display all active topics with subscription status."""
-    print("\n" + "=" * 60)
-    print(f"{'Topic ID':<10} {'Topic Name':<30} {'Subscription':<15}")
-    print("=" * 60)
+    print("\n" + "=" * 70)
+    print(f"{'Topic ID':<10} {'Topic Name':<30} {'Status':<12} {'Subscription':<15}")
+    print("=" * 70)
     
-    all_topics = fetch_all_active_topics(db_conn)
+    # Fetch all topics that are active or approved (to show available topics)
+    query = "SELECT topic_id, topic_name, status FROM topics WHERE status IN ('active', 'approved') ORDER BY topic_id"
+    cur = db_conn.cursor()
+    cur.execute(query)
+    all_topics = cur.fetchall()
+    cur.close()
+    
     user_subs = fetch_user_subscriptions(db_conn, user_id)
     
     if not all_topics:
-        print("No active topics found.")
+        print("No active or approved topics found.")
     else:
-        for topic_id, topic_name in all_topics:
+        for topic_id, topic_name, status in all_topics:
             subscription_status = "YES" if topic_id in user_subs else "NO"
-            print(f"{topic_id:<10} {topic_name:<30} {subscription_status:<15}")
+            print(f"{topic_id:<10} {topic_name:<30} {status:<12} {subscription_status:<15}")
     
-    print("=" * 60)
+    print("=" * 70)
+    print("Note: You can only consume from 'active' topics, not 'approved' or 'inactive' topics.")
 
 
 def display_menu():
@@ -252,6 +275,7 @@ def display_menu():
     print("\nOptions:")
     print("1. Subscribe to a topic")
     print("2. Unsubscribe from a topic")
+    print("3. Refresh topics list")
     print("\nPress Ctrl+C to exit")
 
 
@@ -271,18 +295,18 @@ def handle_subscribe(db_conn, user_id: str):
                 topic_name = get_topic_name_by_id(db_conn, topic_id)
                 
                 if not topic_name:
-                    print(f"✗ Topic ID {topic_id} does not exist or is not active.")
+                    print(f"Topic ID {topic_id} does not exist or is not active.")
                     continue
                 
                 success = subscribe_to_topic(db_conn, user_id, topic_id)
                 if success:
-                    print(f"✓ Subscribed to topic '{topic_name}' (ID: {topic_id})")
+                    print(f"Subscribed to topic '{topic_name}' (ID: {topic_id})")
                 else:
                     print(f"→ Already subscribed to topic '{topic_name}' (ID: {topic_id})")
             except ValueError:
-                print(f"✗ Invalid topic ID: {tid_str}")
+                print(f"Invalid topic ID: {tid_str}")
     except Exception as e:
-        print(f"✗ Error during subscription: {e}")
+        print(f"Error during subscription: {e}")
 
 
 def handle_unsubscribe(db_conn, user_id: str):
@@ -301,18 +325,18 @@ def handle_unsubscribe(db_conn, user_id: str):
                 topic_name = get_topic_name_by_id(db_conn, topic_id)
                 
                 if not topic_name:
-                    print(f"✗ Topic ID {topic_id} does not exist or is not active.")
+                    print(f"Topic ID {topic_id} does not exist or is not active.")
                     continue
                 
                 success = unsubscribe_from_topic(db_conn, user_id, topic_id)
                 if success:
-                    print(f"✓ Unsubscribed from topic '{topic_name}' (ID: {topic_id})")
+                    print(f"Unsubscribed from topic '{topic_name}' (ID: {topic_id})")
                 else:
-                    print(f"→ Not currently subscribed to topic '{topic_name}' (ID: {topic_id})")
+                    print(f"Not currently subscribed to topic '{topic_name}' (ID: {topic_id})")
             except ValueError:
-                print(f"✗ Invalid topic ID: {tid_str}")
+                print(f"Invalid topic ID: {tid_str}")
     except Exception as e:
-        print(f"✗ Error during unsubscription: {e}")
+        print(f"Error during unsubscription: {e}")
 
 
 def main():
@@ -327,13 +351,13 @@ def main():
             database=DB_NAME,
             port=DB_PORT,
         )
-        print(f"✓ Connected to DB {DB_HOST}:{DB_PORT}/{DB_NAME}")
+        print(f"Connected to DB {DB_HOST}:{DB_PORT}/{DB_NAME}")
     except Exception as e:
-        print(f"✗ Failed to connect to DB: {e}")
+        print(f"Failed to connect to DB: {e}")
         sys.exit(1)
 
-    print(f"✓ Connected to Kafka at {BOOTSTRAP_SERVERS} as group '{group_id}'")
-    print(f"✓ Messages will be written to {os.path.abspath(OUTPUT_DIR)}")
+    print(f"Connected to Kafka at {BOOTSTRAP_SERVERS} as group '{group_id}'")
+    print(f"Messages will be written to {os.path.abspath(OUTPUT_DIR)}")
 
     # Start background consumer
     bg_consumer = BackgroundConsumer(
@@ -349,7 +373,7 @@ def main():
         user_id=USER_ID
     )
     bg_consumer.start()
-    print("✓ Background consumer started")
+    print("Consumer started.")
 
     # Interactive loop
     try:
@@ -358,14 +382,17 @@ def main():
             display_menu()
             
             try:
-                choice = input("\nEnter your choice (1 or 2): ").strip()
+                choice = input("\nEnter your choice (1, 2, or 3): ").strip()
                 
                 if choice == "1":
                     handle_subscribe(db_conn, USER_ID)
                 elif choice == "2":
                     handle_unsubscribe(db_conn, USER_ID)
+                elif choice == "3":
+                    print("Refreshing topics list...")
+                    # Just continue the loop to refresh the display
                 else:
-                    print("✗ Invalid choice. Please enter 1 or 2.")
+                    print("Invalid choice. Please enter 1, 2, or 3.")
                 
                 time.sleep(1)  # Brief pause before refreshing
                 
@@ -376,10 +403,10 @@ def main():
         print("\n\nStopping consumer…")
     finally:
         bg_consumer.stop()
-        print("✓ Background consumer stopped")
+        print("Consumer stopped.")
         try:
             db_conn.close()
-            print("✓ DB connection closed")
+            print("DB connection closed.")
         except Exception:
             pass
 
