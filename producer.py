@@ -13,15 +13,15 @@ import pandas as pd
 
 # CONFIGURATION DETAILS
 DB_CONFIG = {
-    'host': '10.241.40.102',
-    'user': 'root',
-    'password': '6649a3so4',
+    'host': '10.241.159.246',
+    'user': 'admin',
+    'password': 'dbpwd',
     'database': 'bigdata',
     'port': 3306
 }
 
-KAFKA_BROKER = '10.241.33.170:9092'
-TOPIC_FILE = 'topics.txt'   #this is the file where new topics will be added
+KAFKA_BROKER = '10.241.159.246:9092'
+TOPIC_FILE = 'topics.txt'
 
 
 class MultiThreadedProducer:
@@ -99,16 +99,31 @@ class MultiThreadedProducer:
         status = self._request_topic_in_db_if_absent(topic)
 
         if status == "approved":
-            print(f"Topic '{topic}' already approved. Streaming immediately.")
+            print(f"Topic '{topic}' is approved. Will be activated on first message publish...")
         elif status == "active":
-            print(f"Topic '{topic}' is already active. Continuing stream.")
+            pass
         else:
-            print(f"Topic '{topic}' waiting on admin approval...")
+            print(f"Topic '{topic}' waiting on admin approval (status: {status})...")
 
-        for _, row in df.iterrows():
+        row_index = 0
+        while row_index < len(df):
             if not self.running:
                 return
 
+            # Check current topic status
+            current_status = self._get_topic_status(topic)
+            
+            # If topic is not active or approved, pause and wait
+            if current_status in ["inactive"]:
+                print(f"Topic is inactive. Streaming has stopped.")
+                time.sleep(5)  # Wait before checking again
+                continue
+            
+            # If topic is approved, it will be activated by publisher thread on first publish
+            # If topic is active, continue streaming
+            # If topic becomes inactive (toggled by admin), we pause streaming
+            
+            row = df.iloc[row_index]
             message = {
                 'topic': topic,
                 'Open': float(row['Open']),
@@ -124,12 +139,13 @@ class MultiThreadedProducer:
             while True:
                 try:
                     self.message_queue.put(message, timeout=1)
-                    print(f"Enqueued -> topic={topic}, date={row['Date']}")
+                    print(f"Enqueued -> topic={topic}")
                     break
                 except queue.Full:
                     time.sleep(1)
 
             time.sleep(1)
+            row_index += 1
 
         print(f"Completed streaming for topic: {topic}")
 
@@ -159,6 +175,21 @@ class MultiThreadedProducer:
             cursor.close()
             db_conn.close()
 
+    # Get current topic status from database
+    def _get_topic_status(self, topic):
+        try:
+            db_conn = mysql.connector.connect(**DB_CONFIG)
+            cursor = db_conn.cursor()
+            cursor.execute("SELECT status FROM topics WHERE topic_name=%s", (topic,))
+            result = cursor.fetchone()
+            return result[0] if result else None
+        except Exception as e:
+            print(f"DB error while getting status: {e}")
+            return None
+        finally:
+            cursor.close()
+            db_conn.close()
+
     # thread 2: Publisher
     def publisher_thread(self):
         print("Publisher thread started")
@@ -169,18 +200,34 @@ class MultiThreadedProducer:
                     message_data = self.message_queue.get()
                     topic = message_data["topic"]
 
-                    self._ensure_kafka_topic(topic)
-                    self._activate_topic_if_approved(topic)
-
-                    try:
-                        future = self.kafka_producer.send(topic, value=message_data)
-                        metadata = future.get(timeout=10)
-                        print(f"Published -> {metadata.topic} [offset={metadata.offset}]")
-                    except Exception as e:
-                        print(f"Publish failed: {e}")
-
-                    if self.message_queue.empty():
-                        self._set_topic_status(topic, "approved")
+                    # Check current topic status
+                    current_status = self._get_topic_status(topic)
+                    
+                    # If status is "approved", activate it (first time only)
+                    if current_status == "approved":
+                        self._ensure_kafka_topic(topic)
+                        self._activate_topic_if_approved(topic)
+                        current_status = "active"  # It's now active after activation
+                    
+                    # Only publish if topic is active
+                    if current_status == "active":
+                        self._ensure_kafka_topic(topic)
+                        
+                        try:
+                            future = self.kafka_producer.send(topic, value=message_data)
+                            metadata = future.get(timeout=10)
+                            print(f"Published -> {metadata.topic} [offset={metadata.offset}]")
+                        except Exception as e:
+                            print(f"Publish failed: {e}")
+                    else:
+                        # If topic is not active (e.g., inactive, pending), skip and requeue
+                        print(f"Topic '{topic}' is not active (status: {current_status}). Message not published.")
+                        # Put message back in queue to retry later
+                        try:
+                            self.message_queue.put(message_data, timeout=1)
+                        except queue.Full:
+                            print(f"Queue full, message dropped for topic '{topic}'")
+                        time.sleep(2)  # Wait before retrying
                 else:
                     time.sleep(0.2)
             except Exception as e:
@@ -201,7 +248,7 @@ class MultiThreadedProducer:
         except Exception as e:
             print(f"Error ensuring Kafka topic: {e}")
 
-    # updating database status
+    # updating database status - only activate if approved (first time)
     def _activate_topic_if_approved(self, topic):
         try:
             db_conn = mysql.connector.connect(**DB_CONFIG)
@@ -209,23 +256,13 @@ class MultiThreadedProducer:
             cursor.execute("SELECT status FROM topics WHERE topic_name=%s", (topic,))
             result = cursor.fetchone()
 
+            # Only change to active if it's approved (first time activation)
             if result and result[0] == "approved":
                 cursor.execute("UPDATE topics SET status='active' WHERE topic_name=%s", (topic,))
                 db_conn.commit()
+                print(f"Topic '{topic}' activated (changed from 'approved' to 'active')")
         except Exception as e:
             print(f"DB update error: {e}")
-        finally:
-            cursor.close()
-            db_conn.close()
-
-    def _set_topic_status(self, topic, status):
-        try:
-            db_conn = mysql.connector.connect(**DB_CONFIG)
-            cursor = db_conn.cursor()
-            cursor.execute("UPDATE topics SET status=%s WHERE topic_name=%s", (status, topic))
-            db_conn.commit()
-        except Exception as e:
-            print(f"DB status error: {e}")
         finally:
             cursor.close()
             db_conn.close()
