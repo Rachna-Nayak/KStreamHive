@@ -26,7 +26,7 @@ export default function UserSubscriptions() {
   const fetchSubscriptions = async () => {
     try {
       setLoading(true)
-      const response = await fetch("/api/admin/subscriptions")
+      const response = await fetch("http://localhost:5001/admin/subscriptions")
       if (response.ok) {
         const data = await response.json()
         setSubscriptions(data)
