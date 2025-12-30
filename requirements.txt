@@ -1,0 +1,19 @@
+# Core Kafka Library
+kafka-python==2.0.2
+
+# Flask Web Framework and Extensions
+Flask==3.0.0
+Flask-CORS==4.0.0
+Flask-Bcrypt==1.0.1
+
+# JWT Authentication
+PyJWT==2.8.0
+
+# Database
+mysql-connector-python==8.2.0
+
+# Data Processing
+pandas==2.1.4
+
+# Additional Dependencies
+Werkzeug==3.0.1
