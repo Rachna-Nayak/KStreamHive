@@ -343,3 +343,11 @@ CREATE TABLE admins (
 - **Log Aggregation**: Collect and distribute logs from multiple sources
 - **Dynamic Content Distribution**: Manage content streams that change based on user demand
 - **Data Analytics**: Feed real-time data into analytics platforms
+
+---
+## Project Attribution
+This project was developed as a team effort.
+Original repository: https://github.com/raunak-bagaria/KStreamHive
+
+Contributions:
+- My role: Kafka integration, producer implementation, system architecture
